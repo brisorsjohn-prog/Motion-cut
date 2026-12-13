@@ -12,13 +12,19 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Check project files
+      - name: Unzip project
         run: |
           if [ ! -f package.json ]; then
-            echo "::error::package.json is not in the repo root. Upload ALL files from the zip to the root of the repo."
-            ls -la
-            exit 1
+            ZIP=$(ls *.zip | head -n 1)
+            echo "Unzipping $ZIP"
+            unzip -o "$ZIP"
           fi
+          if [ ! -f package.json ]; then
+            D=$(dirname "$(find . -maxdepth 3 -name package.json -not -path './node_modules/*' | head -n 1)")
+            echo "Found project in $D"
+            cp -r "$D"/. .
+          fi
+          ls -la
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
