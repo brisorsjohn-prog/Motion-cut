@@ -3,16 +3,22 @@ name: Build MotionCut Studio APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Check project files
+        run: |
+          if [ ! -f package.json ]; then
+            echo "::error::package.json is not in the repo root. Upload ALL files from the zip to the root of the repo."
+            ls -la
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,13 +36,21 @@ jobs:
 
       - name: Prepare Web Assets
         run: |
-          mkdir -p www/shaders
-          cp index.html styles.css app.js www/
-          cp shaders/* www/shaders/
+          rm -rf www
+          mkdir www
+          cp index.html app.js styles.css www/
+          cp -r shaders www/shaders
 
       - name: Configure Capacitor
         run: |
-          node -e "const fs=require('fs');let c=JSON.parse(fs.readFileSync('capacitor.config.json'));c.webDir='www';fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2))"
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.motioncut.studio",
+            "appName": "MotionCut Studio",
+            "webDir": "www",
+            "server": { "androidScheme": "https" }
+          }
+          JSON
 
       - name: Add Android Platform
         run: npx cap add android
@@ -48,13 +62,13 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Build APK
+        working-directory: android
         run: |
-          cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MotionCut-Studio-APK
+          name: MotionCut-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
