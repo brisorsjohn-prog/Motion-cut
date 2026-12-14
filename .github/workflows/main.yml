@@ -48,19 +48,12 @@ jobs:
           cd "$APP_DIR"
           npm ci || npm install --legacy-peer-deps
 
-      - name: Add FFmpeg wasm if missing
+      - name: Prepare video encoder
         run: |
           cd "$APP_DIR"
-          mkdir -p public/codec
-          [ -f public/codec/ffmpeg-core.wasm ] || cp node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm public/codec/
+          node scripts/codec.mjs
 
-      - name: Cache speech-to-text model
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.APP_DIR }}/public/tools/whisper-tiny.en
-          key: whisper-tiny-en-v1
-
-      - name: Build offline audio tools (noise remover and speech to text)
+      - name: Download offline AI models
         run: |
           cd "$APP_DIR"
           node scripts/build-tools.mjs
@@ -70,14 +63,13 @@ jobs:
           cd "$APP_DIR"
           npx vite build
 
-      - name: Check audio tools are in the build
+      - name: Check models and encoder
         run: |
           cd "$APP_DIR"
-          ls -lh dist/tools/whisper-tiny.en/onnx
-          test -s dist/tools/denoise-worker.js
-          test -s dist/tools/transcribe-worker.js
-          test -s dist/tools/ort/ort-wasm-simd-threaded.wasm
           test -s dist/codec/ffmpeg-core.wasm
+          test -s dist/tools/whisper-tiny.en/onnx/encoder_model_quantized.onnx
+          test -s dist/tools/denoise-worker.js
+          test -s dist/models/realesr-general-x4v3.onnx
 
       - name: Sync Capacitor
         run: |
@@ -109,4 +101,3 @@ jobs:
           name: Motive-Android-APK
           path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          
