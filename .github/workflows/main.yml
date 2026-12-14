@@ -54,20 +54,29 @@ jobs:
           mkdir -p public/codec
           [ -f public/codec/ffmpeg-core.wasm ] || cp node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm public/codec/
 
-      - name: Build offline voice pack
+      - name: Cache speech-to-text model
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.APP_DIR }}/public/tools/whisper-tiny.en
+          key: whisper-tiny-en-v1
+
+      - name: Build offline audio tools (noise remover and speech to text)
         run: |
           cd "$APP_DIR"
-          node scripts/pack-speech.mjs
+          node scripts/build-tools.mjs
 
       - name: Build web app
         run: |
           cd "$APP_DIR"
           npx vite build
 
-      - name: Check voice model and encoder
+      - name: Check audio tools are in the build
         run: |
           cd "$APP_DIR"
-          ls -lh dist/voice-pack/graph-*.bin
+          ls -lh dist/tools/whisper-tiny.en/onnx
+          test -s dist/tools/denoise-worker.js
+          test -s dist/tools/transcribe-worker.js
+          test -s dist/tools/ort/ort-wasm-simd-threaded.wasm
           test -s dist/codec/ffmpeg-core.wasm
 
       - name: Sync Capacitor
@@ -100,3 +109,4 @@ jobs:
           name: Motive-Android-APK
           path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          
