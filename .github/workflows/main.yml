@@ -1,35 +1,36 @@
-name: Build MotionCut Studio APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip project
+      - name: Unzip and find project
         run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls *.zip | head -n 1)
-            echo "Unzipping $ZIP"
-            unzip -o "$ZIP"
-          fi
-          if [ ! -f package.json ]; then
-            D=$(dirname "$(find . -maxdepth 3 -name package.json -not -path './node_modules/*' | head -n 1)")
-            echo "Found project in $D"
-            cp -r "$D"/. .
-          fi
-          ls -la
+          shopt -s nullglob
+          ZIPS=(./*.zip)
+          if [ ${#ZIPS[@]} -gt 1 ]; then echo "Keep only one zip"; exit 1; fi
+          for z in "${ZIPS[@]}"; do unzip -oq "$z"; done
+          CONFIG=$(find . -name capacitor.config.ts -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$CONFIG" ]; then echo "capacitor.config.ts not found"; exit 1; fi
+          echo "APP_DIR=$(realpath "$(dirname "$CONFIG")")" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -37,47 +38,65 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install Dependencies
-        run: npm install
-
-      - name: Prepare Web Assets
+      - name: Prepare Android SDK
         run: |
-          rm -rf www
-          mkdir www
-          cp index.html app.js styles.css www/
-          cp -r shaders www/shaders
-
-      - name: Configure Capacitor
-        run: |
-          cat > capacitor.config.json <<'JSON'
-          {
-            "appId": "com.motioncut.studio",
-            "appName": "MotionCut Studio",
-            "webDir": "www",
-            "server": { "androidScheme": "https" }
-          }
-          JSON
-
-      - name: Add Android Platform
-        run: npx cap add android
-
-      - name: Sync Android
-        run: npx cap sync android
-
-      - name: Setup Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+
+      - name: Install dependencies
+        run: |
+          cd "$APP_DIR"
+          npm ci || npm install --legacy-peer-deps
+
+      - name: Add FFmpeg wasm if missing
+        run: |
+          cd "$APP_DIR"
+          mkdir -p public/codec
+          [ -f public/codec/ffmpeg-core.wasm ] || cp node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm public/codec/
+
+      - name: Build offline voice pack
+        run: |
+          cd "$APP_DIR"
+          node scripts/pack-speech.mjs
+
+      - name: Build web app
+        run: |
+          cd "$APP_DIR"
+          npx vite build
+
+      - name: Check voice model and encoder
+        run: |
+          cd "$APP_DIR"
+          ls -lh dist/voice-pack/graph-*.bin
+          test -s dist/codec/ffmpeg-core.wasm
+
+      - name: Sync Capacitor
+        run: |
+          cd "$APP_DIR"
+          npx cap sync android
+
+      - name: Add missing app icons
+        run: |
+          cd "$APP_DIR"
+          R=android/app/src/main/res
+          mkdir -p $R/mipmap $R/drawable $R/mipmap-anydpi-v26
+          HEAD='<?xml version="1.0" encoding="utf-8"?>'
+          NS='xmlns:android="http://schemas.android.com/apk/res/android"'
+          printf '%s<shape %s><solid android:color="#101113"/></shape>' "$HEAD" "$NS" > $R/drawable/splash.xml
+          cp $R/drawable-v24/ic_launcher_foreground.xml $R/mipmap-anydpi-v26/ic_launcher_foreground.xml
+          printf '%s<shape %s><solid android:color="#4F46E5"/></shape>' "$HEAD" "$NS" > $R/mipmap/ic_launcher.xml
+          cp $R/mipmap/ic_launcher.xml $R/mipmap/ic_launcher_round.xml
 
       - name: Build APK
-        working-directory: android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          cd "$APP_DIR/android"
+          "$RUNNER_TEMP/gradle-8.14.3/bin/gradle" assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MotionCut-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Motive-Android-APK
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
