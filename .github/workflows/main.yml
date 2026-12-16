@@ -14,6 +14,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Unzip project
+        run: |
+          if [ -f package.json ]; then echo "Already unzipped"; exit 0; fi
+          zip=$(find . -name '*.zip' -not -path './.git/*' | head -n 1)
+          if [ -z "$zip" ]; then echo "::error::No package.json or .zip file found in the repo"; exit 1; fi
+          echo "Unzipping $zip"
+          unzip -q -o "$zip" -d /tmp/project
+          pkg=$(find /tmp/project -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | awk '{print length, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$pkg" ]; then echo "::error::The zip has no package.json"; exit 1; fi
+          cp -a "$(dirname "$pkg")"/. .
+
       - uses: actions/setup-node@v5
         with:
           node-version: 22
