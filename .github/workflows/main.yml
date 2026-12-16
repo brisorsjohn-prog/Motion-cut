@@ -1,6 +1,4 @@
-# Save as .github/workflows/android-debug.yml
-# Builds a debug APK that opens your deployed web app in an Android WebView.
-name: Android debug APK
+name: Android debug APK (offline)
 
 on:
   push:
@@ -13,17 +11,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      APP_URL: ${{ vars.APP_URL }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Check APP_URL
-        run: |
-          case "$APP_URL" in
-            https://*) ;;
-            *) echo "::error::Set the APP_URL repository variable to your https:// address"; exit 1 ;;
-          esac
 
       - uses: actions/setup-node@v5
         with:
@@ -35,29 +24,117 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Convert to offline app
+        run: |
+          test -f package.json || { echo "::error::package.json must be in the repo root (upload the unzipped files)"; exit 1; }
+          npm install
+          npm install @electric-sql/pglite@0.3
+          npx drizzle-kit export --dialect=postgresql --schema=./src/db/schema.ts > schema.sql
+          cat > patch.mjs <<'PATCH'
+          import fs from "node:fs";
+          const read = (f) => fs.readFileSync(f, "utf8");
+          const write = (f, s) => fs.writeFileSync(f, s);
+
+          // 1. Move server routes out of the app router
+          fs.rmSync("src/app/api/health", { recursive: true, force: true });
+          fs.renameSync("src/app/api", "src/local-api");
+          for (const f of fs.readdirSync("src/local-api", { recursive: true })) {
+            if (!String(f).endsWith("route.ts")) continue;
+            const p = `src/local-api/${f}`;
+            write(p, read(p).replace(/import \{ NextResponse \} from "next\/server";/, "const NextResponse = Response;"));
+          }
+
+          // 2. Database inside the phone
+          const sql = read("schema.sql");
+          write("src/db/schemaSql.ts", `export default ${JSON.stringify(sql.slice(sql.indexOf("CREATE")))};\n`);
+          fs.rmSync("src/db/seed.ts", { force: true });
+          write("src/db/index.ts", `import { PGlite } from "@electric-sql/pglite";
+          import { drizzle } from "drizzle-orm/pglite";
+          import schemaSql from "./schemaSql";
+
+          const client = new PGlite("idb://pulsedaw");
+          export const db = drizzle(client);
+          export const ready = (async () => {
+            const r = await client.query<{ t: string | null }>("select to_regclass('public.projects')::text as t");
+            if (!r.rows[0]?.t) await client.exec(schemaSql);
+          })();
+          `);
+
+          // 3. Answer /api/* requests locally
+          write("src/lib/localApi.ts", `const routes: [RegExp, () => Promise<unknown>][] = [
+            [/^\\/api\\/projects$/, () => import("@/local-api/projects/route")],
+            [/^\\/api\\/projects\\/import-json$/, () => import("@/local-api/projects/import-json/route")],
+            [/^\\/api\\/projects\\/([^/]+)\\/duplicate$/, () => import("@/local-api/projects/[id]/duplicate/route")],
+            [/^\\/api\\/projects\\/([^/]+)\\/sync$/, () => import("@/local-api/projects/[id]/sync/route")],
+            [/^\\/api\\/projects\\/([^/]+)$/, () => import("@/local-api/projects/[id]/route")],
+            [/^\\/api\\/samples$/, () => import("@/local-api/samples/route")],
+            [/^\\/api\\/samples\\/([^/]+)$/, () => import("@/local-api/samples/[id]/route")],
+            [/^\\/api\\/presets$/, () => import("@/local-api/presets/route")],
+            [/^\\/api\\/presets\\/([^/]+)$/, () => import("@/local-api/presets/[id]/route")],
+          ];
+
+          if (typeof window !== "undefined") {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              if (typeof input !== "string" || !input.startsWith("/api/")) return realFetch(input, init);
+              const url = new URL(input, window.location.origin);
+              for (const [pattern, load] of routes) {
+                const match = url.pathname.match(pattern);
+                if (!match) continue;
+                try {
+                  await (await import("@/db")).ready;
+                  const handlers = (await load()) as Record<string, (r: Request, c: unknown) => Promise<Response>>;
+                  const method = (init?.method ?? "GET").toUpperCase();
+                  return await handlers[method](new Request(url, init), { params: Promise.resolve({ id: match[1] }) });
+                } catch (error) {
+                  console.error(error);
+                  return Response.json({ error: String(error) }, { status: 500 });
+                }
+              }
+              return new Response("Not found", { status: 404 });
+            };
+          }
+          export {};
+          `);
+
+          for (const f of ["src/store/useDawStore.ts", "src/components/daw/ProjectsWorkspace.tsx"]) {
+            const s = read(f);
+            const line = 'import "@/lib/localApi";\n';
+            write(f, /^["']use client["'];?\r?\n/.test(s) ? s.replace(/\n/, "\n" + line) : line + s);
+          }
+
+          // 4. Static build
+          write("next.config.ts", `export default {
+            output: "export",
+            images: { unoptimized: true },
+            transpilePackages: ["@electric-sql/pglite"],
+          };
+          `);
+          PATCH
+          node patch.mjs
+          npm run build
+
       - name: Create the Android wrapper
         run: |
-          mkdir -p apk/www && cd apk
-          echo '<!doctype html><title>PulseDAW</title>' > www/index.html
-          jq -n --arg url "$APP_URL" \
-            '{appId:"com.pulsedaw.studio", appName:"PulseDAW Studio", webDir:"www", server:{url:$url}}' \
-            > capacitor.config.json
-          npm init -y
+          echo '{"appId":"com.pulsedaw.studio","appName":"PulseDAW Studio","webDir":"out"}' > capacitor.config.json
           npm install @capacitor/core@8 @capacitor/android@8
           npm install -D @capacitor/cli@8
           npx cap add android
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
 
-      - name: Allow microphone recording
-        run: |
-          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' apk/android/app/src/main/AndroidManifest.xml
+      - name: Keep the same signing key between builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore
 
       - name: Build APK
-        working-directory: apk/android
+        working-directory: android
         run: ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
           name: pulsedaw-debug-apk
-          path: apk/android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           
