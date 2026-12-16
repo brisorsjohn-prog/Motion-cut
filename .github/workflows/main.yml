@@ -1,130 +1,63 @@
-name: Build Android APK
+# Save as .github/workflows/android-debug.yml
+# Builds a debug APK that opens your deployed web app in an Android WebView.
+name: Android debug APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Change these two lines to install this build as a separate app.
-# A new APP_ID means Android treats it as a different app (no "update" prompt).
-env:
-  APP_ID: studio.motive.editor.v11
-  APP_NAME: Motive v11
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
+    env:
+      APP_URL: ${{ vars.APP_URL }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Unzip and find project
+      - name: Check APP_URL
         run: |
-          shopt -s nullglob
-          ZIPS=(./*.zip)
-          if [ ${#ZIPS[@]} -gt 1 ]; then echo "Keep only one zip"; exit 1; fi
-          for z in "${ZIPS[@]}"; do unzip -oq "$z"; done
-          CONFIG=$(find . -name capacitor.config.ts -not -path '*/node_modules/*' | head -n 1)
-          if [ -z "$CONFIG" ]; then echo "capacitor.config.ts not found"; exit 1; fi
-          echo "APP_DIR=$(realpath "$(dirname "$CONFIG")")" >> "$GITHUB_ENV"
+          case "$APP_URL" in
+            https://*) ;;
+            *) echo "::error::Set the APP_URL repository variable to your https:// address"; exit 1 ;;
+          esac
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Prepare Android SDK
+      - name: Create the Android wrapper
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+          mkdir -p apk/www && cd apk
+          echo '<!doctype html><title>PulseDAW</title>' > www/index.html
+          jq -n --arg url "$APP_URL" \
+            '{appId:"com.pulsedaw.studio", appName:"PulseDAW Studio", webDir:"www", server:{url:$url}}' \
+            > capacitor.config.json
+          npm init -y
+          npm install @capacitor/core@8 @capacitor/android@8
+          npm install -D @capacitor/cli@8
+          npx cap add android
 
-      - name: Install dependencies
+      - name: Allow microphone recording
         run: |
-          cd "$APP_DIR"
-          npm ci || npm install --legacy-peer-deps
-
-      - name: Add FFmpeg wasm if missing
-        run: |
-          cd "$APP_DIR"
-          mkdir -p public/codec
-          [ -f public/codec/ffmpeg-core.wasm ] || cp node_modules/@ffmpeg/core/dist/umd/ffmpeg-core.wasm public/codec/
-
-      - name: Cache offline models
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.APP_DIR }}/public/tools/whisper-tiny.en
-            ${{ env.APP_DIR }}/public/models/realesr-general-x4v3.onnx
-          key: offline-models-v1
-
-      - name: Build offline tools (speech to text, noise remover, image upscaler)
-        run: |
-          cd "$APP_DIR"
-          node scripts/build-tools.mjs
-
-      - name: Build web app
-        run: |
-          cd "$APP_DIR"
-          npx vite build
-
-      - name: Check offline tools are in the build
-        run: |
-          cd "$APP_DIR"
-          ls -lh dist/tools/whisper-tiny.en/onnx
-          test -s dist/tools/denoise-worker.js
-          test -s dist/tools/transcribe-worker.js
-          test -s dist/tools/ort/ort-wasm-simd-threaded.wasm
-          test -s dist/models/realesr-general-x4v3.onnx
-          test -s dist/codec/ffmpeg-core.wasm
-
-      - name: Set app ID and name
-        run: |
-          cd "$APP_DIR"
-          sed -i "s/appId: '[^']*'/appId: '$APP_ID'/; s/appName: '[^']*'/appName: '$APP_NAME'/" capacitor.config.ts
-          sed -i "s/applicationId \"[^\"]*\"/applicationId \"$APP_ID\"/" android/app/build.gradle
-          sed -i "s#<string name=\"package_name\">[^<]*<#<string name=\"package_name\">$APP_ID<#; s#<string name=\"custom_url_scheme\">[^<]*<#<string name=\"custom_url_scheme\">$APP_ID<#; s#<string name=\"app_name\">[^<]*<#<string name=\"app_name\">$APP_NAME<#; s#<string name=\"title_activity_main\">[^<]*<#<string name=\"title_activity_main\">$APP_NAME<#" android/app/src/main/res/values/strings.xml
-          grep -n "appId\|appName" capacitor.config.ts
-          grep -n "applicationId" android/app/build.gradle
-
-      - name: Sync Capacitor
-        run: |
-          cd "$APP_DIR"
-          npx cap sync android
-
-      - name: Add missing app icons
-        run: |
-          cd "$APP_DIR"
-          R=android/app/src/main/res
-          mkdir -p $R/mipmap $R/drawable $R/mipmap-anydpi-v26
-          HEAD='<?xml version="1.0" encoding="utf-8"?>'
-          NS='xmlns:android="http://schemas.android.com/apk/res/android"'
-          printf '%s<shape %s><solid android:color="#101113"/></shape>' "$HEAD" "$NS" > $R/drawable/splash.xml
-          cp $R/drawable-v24/ic_launcher_foreground.xml $R/mipmap-anydpi-v26/ic_launcher_foreground.xml
-          printf '%s<shape %s><solid android:color="#4F46E5"/></shape>' "$HEAD" "$NS" > $R/mipmap/ic_launcher.xml
-          cp $R/mipmap/ic_launcher.xml $R/mipmap/ic_launcher_round.xml
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' apk/android/app/src/main/AndroidManifest.xml
 
       - name: Build APK
-        run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$RUNNER_TEMP/gradle.zip"
-          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          cd "$APP_DIR/android"
-          "$RUNNER_TEMP/gradle-8.14.3/bin/gradle" assembleDebug --no-daemon
+        working-directory: apk/android
+        run: ./gradlew assembleDebug
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Motive-Android-APK
-          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          name: pulsedaw-debug-apk
+          path: apk/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           
