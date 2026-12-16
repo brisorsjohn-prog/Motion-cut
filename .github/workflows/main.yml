@@ -16,9 +16,8 @@ jobs:
 
       - name: Unzip project
         run: |
-          if [ -f package.json ]; then echo "Already unzipped"; exit 0; fi
           zip=$(find . -name '*.zip' -not -path './.git/*' | head -n 1)
-          if [ -z "$zip" ]; then echo "::error::No package.json or .zip file found in the repo"; exit 1; fi
+          if [ -z "$zip" ]; then echo "No zip found, using the repo files"; exit 0; fi
           echo "Unzipping $zip"
           unzip -q -o "$zip" -d /tmp/project
           pkg=$(find /tmp/project -name package.json -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | awk '{print length, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
@@ -38,6 +37,9 @@ jobs:
       - name: Convert to offline app
         run: |
           test -f package.json || { echo "::error::package.json must be in the repo root (upload the unzipped files)"; exit 1; }
+          for f in src/lib/types.ts src/lib/utils.ts src/lib/audio/engine.ts src/store/useDawStore.ts; do
+            test -f "$f" || { echo "::error::Missing $f - upload the full project zip to the repo"; exit 1; }
+          done
           npm install
           npm install @electric-sql/pglite@0.3
           npx drizzle-kit export --dialect=postgresql --schema=./src/db/schema.ts > schema.sql
